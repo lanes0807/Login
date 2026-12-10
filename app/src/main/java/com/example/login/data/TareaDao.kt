@@ -4,19 +4,29 @@ package com.example.login.data
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 
 @Dao
-interface TareaDao {
+abstract class TareaDao {
 
     @Insert
-    fun insertarTarea(tarea: TareaEntity)
+    abstract fun insertarTarea(tarea: TareaEntity)
 
     @Insert
-    fun insertarTareas(tareas: List<TareaEntity>)
+    abstract fun insertarTareas(tareas: List<TareaEntity>)
 
     @Query("SELECT * FROM tareas WHERE idUsuario = :idUsuario")
-    fun obtenerTareas(idUsuario: Int): List<TareaEntity>
+    abstract fun obtenerTareas(idUsuario: Int): List<TareaEntity>
 
     @Query("DELETE FROM tareas WHERE idUsuario = :idUsuario")
-    fun eliminarTareasUsuario(idUsuario: Int)
+    abstract fun eliminarTareasUsuario(idUsuario: Int)
+
+    @Transaction
+    open fun reemplazarTareas(
+        idUsuario: Int,
+        tareas: List<TareaEntity>
+    ) {
+        eliminarTareasUsuario(idUsuario)
+        insertarTareas(tareas)
+    }
 }
