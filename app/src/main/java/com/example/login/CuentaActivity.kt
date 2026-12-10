@@ -7,8 +7,12 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.example.login.data.AppDatabase
-import com.example.login.data.UserEntity
+import androidx.lifecycle.lifecycleScope
+import com.example.login.core.SessionManager
+import com.example.login.network.RetrofitClient
+import com.example.login.network.UsuarioDto
+import kotlinx.coroutines.launch
+import java.io.IOException
 
 class CuentaActivity : AppCompatActivity() {
 
@@ -22,6 +26,8 @@ class CuentaActivity : AppCompatActivity() {
         val txtConfirmar = findViewById<EditText>(R.id.txtConfirmar)
         val btnCrear = findViewById<Button>(R.id.btnCrear)
 
+        val sessionManager = SessionManager(this)
+
         btnCrear.setOnClickListener {
 
             val nombre = txtNombre.text.toString().trim()
@@ -30,52 +36,141 @@ class CuentaActivity : AppCompatActivity() {
             val confirmar = txtConfirmar.text.toString()
 
             if (nombre.isEmpty() || correo.isEmpty() ||
-                contrasena.isEmpty() || confirmar.isEmpty()) {
+                contrasena.isEmpty() || confirmar.isEmpty()
+            ) {
+                Toast.makeText(
+                    this,
+                    "Completa todos los campos",
+                    Toast.LENGTH_SHORT
+                ).show()
 
-                Toast.makeText(this, "Completa todos los campos", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
 
-            } else if (contrasena != confirmar) {
+            if (contrasena != confirmar) {
+                Toast.makeText(
+                    this,
+                    "Las contraseñas no coinciden",
+                    Toast.LENGTH_SHORT
+                ).show()
 
-                Toast.makeText(this, "Las contraseñas no coinciden", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
 
-            } else {
+            if (contrasena.length < 8) {
+                Toast.makeText(
+                    this,
+                    "La contraseña debe tener al menos 8 caracteres",
+                    Toast.LENGTH_SHORT
+                ).show()
 
-                Thread {
+                return@setOnClickListener
+            }
 
-                    val dao = AppDatabase.getInstance(this).userDao()
-                    val usuarioExistente = dao.buscarUsuario(correo)
+            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(correo).matches()) {
+                Toast.makeText(
+                    this,
+                    "Ingresa un correo válido",
+                    Toast.LENGTH_SHORT
+                ).show()
 
-                    if (usuarioExistente != null) {
+                return@setOnClickListener
+            }
 
-                        runOnUiThread {
-                            Toast.makeText(this, "Este correo ya está registrado", Toast.LENGTH_SHORT).show()
+            btnCrear.isEnabled = false
+
+            lifecycleScope.launch {
+
+                try {
+
+                    val respuesta = RetrofitClient.api.registrarUsuario(
+                        UsuarioDto(
+                            name = nombre,
+                            email = correo,
+                            password = contrasena
+                        )
+                    )
+
+                    if (respuesta.isSuccessful) {
+
+                        val usuario = respuesta.body()
+
+                        if (usuario?.id != null) {
+
+                            sessionManager.saveSession(
+                                usuario.id,
+                                usuario.name
+                            )
+
+                            Toast.makeText(
+                                this@CuentaActivity,
+                                "Cuenta creada correctamente",
+                                Toast.LENGTH_SHORT
+                            ).show()
+
+                            startActivity(
+                                Intent(
+                                    this@CuentaActivity,
+                                    ListaActivity::class.java
+                                )
+                            )
+
+                            finish()
+
+                        } else {
+
+                            Toast.makeText(
+                                this@CuentaActivity,
+                                "Respuesta inesperada del servidor",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
+
+                    } else if (respuesta.code() == 409) {
+
+                        Toast.makeText(
+                            this@CuentaActivity,
+                            "Este correo ya está registrado",
+                            Toast.LENGTH_SHORT
+                        ).show()
+
+                    } else if (respuesta.code() == 400) {
+
+                        Toast.makeText(
+                            this@CuentaActivity,
+                            "Datos inválidos. Revisa los campos",
+                            Toast.LENGTH_LONG
+                        ).show()
 
                     } else {
 
-                        val usuario = UserEntity(
-                            username = correo,
-                            password = contrasena,
-                            nombre = nombre
-                        )
-
-                        val idUsuario = dao.insertarUsuario(usuario).toInt()
-
-                        runOnUiThread {
-
-                            getSharedPreferences("Sesion", MODE_PRIVATE)
-                                .edit()
-                                .putInt("idUsuario", idUsuario)
-                                .apply()
-
-                            Toast.makeText(this, "Cuenta creada correctamente", Toast.LENGTH_SHORT).show()
-
-                            startActivity(Intent(this, ListaActivity::class.java))
-                            finish()
-                        }
+                        Toast.makeText(
+                            this@CuentaActivity,
+                            "Error del servidor (${respuesta.code()})",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
 
-                }.start()
+                } catch (e: IOException) {
+
+                    Toast.makeText(
+                        this@CuentaActivity,
+                        "No se pudo conectar con el servidor",
+                        Toast.LENGTH_LONG
+                    ).show()
+
+                } catch (e: Exception) {
+
+                    Toast.makeText(
+                        this@CuentaActivity,
+                        "Ocurrió un error al crear la cuenta",
+                        Toast.LENGTH_LONG
+                    ).show()
+
+                } finally {
+
+                    btnCrear.isEnabled = true
+                }
             }
         }
     }
