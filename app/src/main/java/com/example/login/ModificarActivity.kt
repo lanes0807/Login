@@ -1,12 +1,18 @@
-
 package com.example.login
 
 import android.os.Bundle
+import android.util.Log
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.example.login.data.AppDatabase
+import androidx.lifecycle.lifecycleScope
+import com.example.login.core.SessionManager
+import com.example.login.network.RetrofitClient
+import com.example.login.network.UsuarioPatch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.IOException
 
 class ModificarActivity : AppCompatActivity() {
 
@@ -20,8 +26,7 @@ class ModificarActivity : AppCompatActivity() {
         val btnGuardar = findViewById<Button>(R.id.btnGuardarCambios)
         val btnCancelar = findViewById<Button>(R.id.btnCancelarCambios)
 
-        val preferencias = getSharedPreferences("Sesion", MODE_PRIVATE)
-        val idUsuario = preferencias.getInt("idUsuario", -1)
+        val sessionManager = SessionManager(this)
 
         btnGuardar.setOnClickListener {
 
@@ -30,54 +35,56 @@ class ModificarActivity : AppCompatActivity() {
             val confirmar = txtConfirmar.text.toString()
 
             if (correo.isEmpty() || contrasena.isEmpty() || confirmar.isEmpty()) {
+                toast("Completa todos los campos")
+                return@setOnClickListener
+            }
+            if (contrasena != confirmar) {
+                toast("Las contraseñas no coinciden")
+                return@setOnClickListener
+            }
+            if (contrasena.length < 8) {
+                toast("La contraseña debe tener al menos 8 caracteres")
+                return@setOnClickListener
+            }
 
-                Toast.makeText(this, "Completa todos los campos", Toast.LENGTH_SHORT).show()
+            btnGuardar.isEnabled = false
 
-            } else if (contrasena != confirmar) {
-
-                Toast.makeText(this, "Las contraseñas no coinciden", Toast.LENGTH_SHORT).show()
-
-            } else {
-
-                Thread {
-
-                    val dao = AppDatabase.getInstance(this).userDao()
-                    val usuario = dao.buscarPorId(idUsuario)
-                    val correoExistente = dao.buscarUsuario(correo)
-
-                    runOnUiThread {
-
-                        if (usuario == null) {
-
-                            Toast.makeText(this, "No se encontró la cuenta", Toast.LENGTH_SHORT).show()
-
-                        } else if (correoExistente != null && correoExistente.id != idUsuario) {
-
-                            Toast.makeText(this, "Este correo ya está registrado", Toast.LENGTH_SHORT).show()
-
-                        } else {
-
-                            Thread {
-                                dao.actualizarUsuario(
-                                    usuario.copy(
-                                        username = correo,
-                                        password = contrasena
-                                    )
-                                )
-
-                                runOnUiThread {
-                                    Toast.makeText(this, "Datos actualizados", Toast.LENGTH_SHORT).show()
-                                    finish()
-                                }
-                            }.start()
-                        }
+            lifecycleScope.launch {
+                try {
+                    val idUsuario = sessionManager.userId.first()
+                    if (idUsuario == null) {
+                        toast("No se encontró la sesión")
+                        return@launch
                     }
-                }.start()
+
+                    val resp = RetrofitClient.api.actualizarUsuario(
+                        idUsuario,
+                        UsuarioPatch(email = correo, password = contrasena)
+                    )
+                    Log.d("MODIFICAR", "PATCH usuario -> ${resp.code()}")
+
+                    when (resp.code()) {
+                        200 -> {
+                            toast("Datos actualizados")
+                            finish()
+                        }
+                        400 -> toast("Datos inválidos")
+                        404 -> toast("No se encontró la cuenta")
+                        409 -> toast("Este correo ya está registrado")
+                        else -> toast("Error del servidor (${resp.code()})")
+                    }
+                } catch (e: IOException) {
+                    Log.e("MODIFICAR", "Sin conexión", e)
+                    toast("No se pudo conectar con el servidor")
+                } finally {
+                    btnGuardar.isEnabled = true
+                }
             }
         }
 
-        btnCancelar.setOnClickListener {
-            finish()
-        }
+        btnCancelar.setOnClickListener { finish() }
     }
+
+    private fun toast(msg: String) =
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 }
