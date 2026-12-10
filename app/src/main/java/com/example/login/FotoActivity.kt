@@ -1,11 +1,17 @@
-
 package com.example.login
 
+import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import com.example.login.data.AppDatabase
+import androidx.lifecycle.lifecycleScope
+import com.example.login.core.SessionManager
+import com.example.login.network.RetrofitClient
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.IOException
 
 class FotoActivity : AppCompatActivity() {
 
@@ -17,40 +23,47 @@ class FotoActivity : AppCompatActivity() {
         val btnRegresar = findViewById<Button>(R.id.btnRegresar)
         val btnCerrarSesion = findViewById<Button>(R.id.btnCerrarSesion)
 
-        val idUsuario = getSharedPreferences("Sesion", MODE_PRIVATE)
-            .getInt("idUsuario", -1)
+        val sessionManager = SessionManager(this)
 
-        Thread {
-            val usuario = AppDatabase.getInstance(this)
-                .userDao()
-                .buscarPorId(idUsuario)
-
-            runOnUiThread {
-                if (usuario != null) {
-                    txtUsuario.text = "Nombre: ${usuario.nombre}\nCorreo: ${usuario.username}"
-                } else {
-                    txtUsuario.text = "No se encontró la cuenta"
+        // GET /users/{id}
+        lifecycleScope.launch {
+            try {
+                val idUsuario = sessionManager.userId.first()
+                if (idUsuario == null) {
+                    txtUsuario.text = "No se encontró la sesión"
+                    return@launch
                 }
+
+                val resp = RetrofitClient.api.obtenerUsuario(idUsuario)
+                Log.d("PERFIL", "GET usuario -> ${resp.code()}")
+
+                when {
+                    resp.isSuccessful -> {
+                        val usuario = resp.body()
+                        txtUsuario.text = "Nombre: ${usuario?.name}\nCorreo: ${usuario?.email}"
+                    }
+                    resp.code() == 404 -> txtUsuario.text = "No se encontró la cuenta"
+                    else -> txtUsuario.text = "Error del servidor (${resp.code()})"
+                }
+            } catch (e: IOException) {
+                Log.e("PERFIL", "Sin conexión", e)
+                txtUsuario.text = "No se pudo conectar con el servidor"
             }
-        }.start()
+        }
 
         btnRegresar.setOnClickListener {
             finish()
         }
 
         btnCerrarSesion.setOnClickListener {
+            lifecycleScope.launch {
+                sessionManager.logout()
 
-            getSharedPreferences("Sesion", MODE_PRIVATE)
-                .edit()
-                .remove("idUsuario")
-                .apply()
-
-            val intent = android.content.Intent(this, MainActivity::class.java)
-            intent.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
-
-            startActivity(intent)
-            finish()
+                val intent = Intent(this@FotoActivity, MainActivity::class.java)
+                intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                startActivity(intent)
+                finish()
+            }
         }
     }
 }

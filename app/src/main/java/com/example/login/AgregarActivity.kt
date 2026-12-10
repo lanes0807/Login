@@ -1,12 +1,21 @@
-
 package com.example.login
 
 import android.os.Bundle
+import android.util.Log
 import android.widget.Button
 import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.example.login.core.LocalExtras
+import com.example.login.core.SessionManager
+import com.example.login.network.RetrofitClient
+import com.example.login.network.TareaDto
+import com.example.login.network.TareaPatch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.IOException
 
 class AgregarActivity : AppCompatActivity() {
 
@@ -20,24 +29,19 @@ class AgregarActivity : AppCompatActivity() {
         val btnGuardar = findViewById<Button>(R.id.btnGuardar)
         val btnCancelar = findViewById<Button>(R.id.btnCancelar)
 
-        val posicion = intent.getIntExtra("posicion", -1)
+        val tareaId = intent.getStringExtra("tareaId")
+        val tareaEditar = ListaActivity.tareas.firstOrNull { it.id == tareaId }
 
         // Mostrar los datos si estamos editando
-        if (posicion in ListaActivity.tareas.indices) {
+        if (tareaEditar != null) {
+            txtNombreTarea.setText(tareaEditar.nombre)
+            txtDescripcion.setText(tareaEditar.descripcion)
 
-            val tarea = ListaActivity.tareas[posicion]
-
-            txtNombreTarea.setText(tarea.nombre)
-            txtDescripcion.setText(tarea.descripcion)
-
-            if (tarea.prioridad == "Alta") {
-                grupoPrioridad.check(R.id.rbAlta)
-            } else if (tarea.prioridad == "Media") {
-                grupoPrioridad.check(R.id.rbMedia)
-            } else if (tarea.prioridad == "Baja") {
-                grupoPrioridad.check(R.id.rbBaja)
+            when (tareaEditar.prioridad) {
+                "Alta" -> grupoPrioridad.check(R.id.rbAlta)
+                "Media" -> grupoPrioridad.check(R.id.rbMedia)
+                "Baja" -> grupoPrioridad.check(R.id.rbBaja)
             }
-
             btnGuardar.text = "Guardar cambios"
         }
 
@@ -48,63 +52,81 @@ class AgregarActivity : AppCompatActivity() {
             val prioridad = grupoPrioridad.checkedRadioButtonId
 
             if (nombre.isEmpty() || descripcion.isEmpty() || prioridad == -1) {
+                Toast.makeText(this, "Completa todos los campos", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
 
-                Toast.makeText(
-                    this,
-                    "Completa todos los campos",
-                    Toast.LENGTH_SHORT
-                ).show()
+            val prioridadTexto = when (prioridad) {
+                R.id.rbAlta -> "Alta"
+                R.id.rbMedia -> "Media"
+                else -> "Baja"
+            }
 
-            } else {
+            btnGuardar.isEnabled = false
 
-                var prioridadTexto = ""
+            lifecycleScope.launch {
+                try {
+                    if (tareaEditar != null) {
+                        // PATCH /tasks/{id}
+                        val resp = RetrofitClient.api.actualizarTarea(
+                            tareaEditar.id,
+                            TareaPatch(title = nombre, description = descripcion)
+                        )
+                        Log.d("AGREGAR", "PATCH -> ${resp.code()}")
 
-                if (prioridad == R.id.rbAlta) {
-                    prioridadTexto = "Alta"
-                } else if (prioridad == R.id.rbMedia) {
-                    prioridadTexto = "Media"
-                } else if (prioridad == R.id.rbBaja) {
-                    prioridadTexto = "Baja"
+                        when (resp.code()) {
+                            200 -> {
+                                LocalExtras.setPrioridad(this@AgregarActivity, tareaEditar.id, prioridadTexto)
+                                toast("Tarea guardada correctamente")
+                                finish()
+                            }
+                            400 -> toast("Datos inválidos")
+                            404 -> toast("La tarea ya no existe")
+                            else -> toast("Error del servidor (${resp.code()})")
+                        }
+
+                    } else {
+                        // POST /tasks
+                        val idUsuario = SessionManager(this@AgregarActivity).userId.first()
+                        if (idUsuario == null) {
+                            toast("No se encontró la sesión")
+                            return@launch
+                        }
+
+                        val resp = RetrofitClient.api.crearTarea(
+                            TareaDto(
+                                title = nombre,
+                                description = descripcion,
+                                userId = idUsuario
+                            )
+                        )
+                        Log.d("AGREGAR", "POST -> ${resp.code()}")
+
+                        when (resp.code()) {
+                            201 -> {
+                                resp.body()?.id?.let {
+                                    LocalExtras.setPrioridad(this@AgregarActivity, it, prioridadTexto)
+                                }
+                                toast("Tarea creada")
+                                finish()
+                            }
+                            400 -> toast("Datos inválidos")
+                            404 -> toast("El usuario no existe en el servidor")
+                            else -> toast("Error del servidor (${resp.code()})")
+                        }
+                    }
+                } catch (e: IOException) {
+                    Log.e("AGREGAR", "Sin conexión", e)
+                    toast("No se pudo conectar con el servidor")
+                } finally {
+                    btnGuardar.isEnabled = true
                 }
-
-                if (posicion in ListaActivity.tareas.indices) {
-
-                    val tarea = ListaActivity.tareas[posicion]
-
-                    tarea.nombre = nombre
-                    tarea.descripcion = descripcion
-                    tarea.prioridad = prioridadTexto
-
-                    Toast.makeText(
-                        this,
-                        "Tarea modificada",
-                        Toast.LENGTH_SHORT
-                    ).show()
-
-                } else {
-
-                    val nuevaTarea = ListaActivity.Tarea(
-                        nombre,
-                        descripcion,
-                        prioridadTexto
-                    )
-
-                    ListaActivity.tareas.add(nuevaTarea)
-
-                    Toast.makeText(
-                        this,
-                        "Tarea guardada",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-
-                Datos.guardarTareas(this, ListaActivity.tareas)
-                finish()
             }
         }
 
-        btnCancelar.setOnClickListener {
-            finish()
-        }
+        btnCancelar.setOnClickListener { finish() }
     }
+
+    private fun toast(msg: String) =
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 }

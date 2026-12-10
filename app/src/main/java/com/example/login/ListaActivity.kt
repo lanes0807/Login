@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -14,30 +15,38 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.example.login.core.LocalExtras
+import com.example.login.core.SessionManager
+import com.example.login.network.RetrofitClient
+import com.example.login.network.TareaPatch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.IOException
 
 class ListaActivity : AppCompatActivity() {
 
     data class Tarea(
+        val id: String,
         var nombre: String,
         var descripcion: String,
         var prioridad: String,
-        var estado: String = "Pendiente"
+        var estado: String
     )
 
     companion object {
         val tareas = ArrayList<Tarea>()
     }
 
-    var filtroSeleccionado = "Todas"
-    var ordenSeleccionado = "Sin ordenar"
+    private var filtroSeleccionado = "Todas"
+    private var ordenSeleccionado = "Sin ordenar"
+    private var primeraVez = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_lista)
 
-        tareas.clear()
-        tareas.addAll(Datos.obtenerTareas(this))
-
+        val btnConfiguracion = findViewById<Button>(R.id.btnConfiguracion)
         val btnAgregar = findViewById<Button>(R.id.btnAgregar)
         val btnMiCuenta = findViewById<Button>(R.id.btnMiCuenta)
         val btnMiPerfil = findViewById<Button>(R.id.btnMiPerfil)
@@ -46,126 +55,110 @@ class ListaActivity : AppCompatActivity() {
         val spFiltro = findViewById<Spinner>(R.id.spFiltro)
         val spOrden = findViewById<Spinner>(R.id.spOrden)
 
+        btnConfiguracion.setOnClickListener {
+            startActivity(Intent(this, ConfiguracionActivity::class.java))
+        }
         btnAgregar.setOnClickListener {
-            val intent = Intent(this, AgregarActivity::class.java)
-            startActivity(intent)
+            startActivity(Intent(this, AgregarActivity::class.java))
         }
-
         btnMiCuenta.setOnClickListener {
-            val intent = Intent(this, ModificarActivity::class.java)
-            startActivity(intent)
+            startActivity(Intent(this, ModificarActivity::class.java))
         }
-
         btnMiPerfil.setOnClickListener {
-            val intent = Intent(this, FotoActivity::class.java)
-            startActivity(intent)
+            startActivity(Intent(this, FotoActivity::class.java))
         }
 
-        // Opciones para filtrar
-        val filtros = arrayOf(
-            "Todas",
-            "Pendiente",
-            "En progreso",
-            "Completada"
-        )
-
-        val adaptadorFiltro = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_item,
-            filtros
-        )
-
-        adaptadorFiltro.setDropDownViewResource(
-            android.R.layout.simple_spinner_dropdown_item
-        )
-
+        // Filtro de tareas
+        val filtros = arrayOf("Todas", "Pendiente", "En progreso", "Completada")
+        val adaptadorFiltro = ArrayAdapter(this, android.R.layout.simple_spinner_item, filtros)
+        adaptadorFiltro.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spFiltro.adapter = adaptadorFiltro
 
-        spFiltro.onItemSelectedListener =
-            object : AdapterView.OnItemSelectedListener {
-
-                override fun onItemSelected(
-                    parent: AdapterView<*>?,
-                    view: View?,
-                    posicion: Int,
-                    id: Long
-                ) {
-                    filtroSeleccionado = filtros[posicion]
-                    mostrarTareas()
-                }
-
-                override fun onNothingSelected(parent: AdapterView<*>?) {
-                }
-            }
-
-        // Opciones para ordenar
-        val ordenes = arrayOf(
-            "Sin ordenar",
-            "Prioridad alta a baja",
-            "Prioridad baja a alta"
-        )
-
-        val adaptadorOrden = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_item,
-            ordenes
-        )
-
-        adaptadorOrden.setDropDownViewResource(
-            android.R.layout.simple_spinner_dropdown_item
-        )
-
-        spOrden.adapter = adaptadorOrden
-
-        spOrden.onItemSelectedListener =
-            object : AdapterView.OnItemSelectedListener {
-
-                override fun onItemSelected(
-                    parent: AdapterView<*>?,
-                    view: View?,
-                    posicion: Int,
-                    id: Long
-                ) {
-                    ordenSeleccionado = ordenes[posicion]
-                    mostrarTareas()
-                }
-
-                override fun onNothingSelected(parent: AdapterView<*>?) {
-                }
-            }
-
-        // Buscar tareas por nombre
-        txtBuscar.addTextChangedListener(object : TextWatcher {
-
-            override fun beforeTextChanged(
-                texto: CharSequence?,
-                inicio: Int,
-                cantidad: Int,
-                despues: Int
-            ) {
-            }
-
-            override fun onTextChanged(
-                texto: CharSequence?,
-                inicio: Int,
-                antes: Int,
-                cantidad: Int
-            ) {
+        spFiltro.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, posicion: Int, id: Long) {
+                filtroSeleccionado = filtros[posicion]
                 mostrarTareas()
             }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
 
-            override fun afterTextChanged(texto: Editable?) {
+        // Orden de tareas
+        val ordenes = arrayOf("Sin ordenar", "Prioridad alta a baja", "Prioridad baja a alta")
+        val adaptadorOrden = ArrayAdapter(this, android.R.layout.simple_spinner_item, ordenes)
+        adaptadorOrden.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spOrden.adapter = adaptadorOrden
+
+        spOrden.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, posicion: Int, id: Long) {
+                ordenSeleccionado = ordenes[posicion]
+                mostrarTareas()
             }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        // Buscador
+        txtBuscar.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, i: Int, c: Int, d: Int) {}
+            override fun onTextChanged(t: CharSequence?, i: Int, a: Int, c: Int) {
+                mostrarTareas()
+            }
+            override fun afterTextChanged(t: Editable?) {}
         })
+
+        cargarTareas()
     }
 
     override fun onResume() {
         super.onResume()
-        mostrarTareas()
+        if (primeraVez) primeraVez = false else cargarTareas()
     }
 
-    fun mostrarTareas() {
+    // GET /users/{id}/tasks
+    private fun cargarTareas() {
+        lifecycleScope.launch {
+            try {
+                val idUsuario = SessionManager(this@ListaActivity).userId.first()
+                if (idUsuario == null) {
+                    Toast.makeText(this@ListaActivity, "No se encontró la sesión", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
 
+                val resp = RetrofitClient.api.obtenerTareasDeUsuario(idUsuario)
+                Log.d("LISTA", "GET tareas -> ${resp.code()}")
+
+                when {
+                    resp.isSuccessful -> {
+                        tareas.clear()
+                        resp.body().orEmpty().forEach { dto ->
+                            val id = dto.id ?: return@forEach
+                            val estado = when {
+                                dto.completed -> "Completada"
+                                LocalExtras.enProgreso(this@ListaActivity, id) -> "En progreso"
+                                else -> "Pendiente"
+                            }
+                            tareas.add(
+                                Tarea(
+                                    id = id,
+                                    nombre = dto.title,
+                                    descripcion = dto.description ?: "",
+                                    prioridad = LocalExtras.prioridad(this@ListaActivity, id),
+                                    estado = estado
+                                )
+                            )
+                        }
+                        mostrarTareas()
+                    }
+                    resp.code() == 404 -> toast("Usuario no encontrado en el servidor")
+                    else -> toast("Error del servidor (${resp.code()})")
+                }
+            } catch (e: IOException) {
+                Log.e("LISTA", "Sin conexión", e)
+                toast("No se pudo conectar con el servidor")
+            }
+        }
+    }
+
+    private fun mostrarTareas() {
         val contenedor = findViewById<LinearLayout>(R.id.contenedorTareas)
         val txtBuscar = findViewById<EditText>(R.id.txtBuscar)
 
@@ -173,37 +166,16 @@ class ListaActivity : AppCompatActivity() {
 
         val busqueda = txtBuscar.text.toString().lowercase()
 
-        // Buscar y filtrar
         val listaMostrar = tareas.filter { tarea ->
-
-            val coincideNombre =
-                tarea.nombre.lowercase().contains(busqueda)
-
-            val coincideEstado =
-                filtroSeleccionado == "Todas" ||
-                        tarea.estado == filtroSeleccionado
-
+            val coincideNombre = tarea.nombre.lowercase().contains(busqueda)
+            val coincideEstado = filtroSeleccionado == "Todas" || tarea.estado == filtroSeleccionado
             coincideNombre && coincideEstado
-
         }.toMutableList()
 
-        // Ordenar por prioridad
         if (ordenSeleccionado == "Prioridad alta a baja") {
-            listaMostrar.sortBy {
-                when (it.prioridad) {
-                    "Alta" -> 1
-                    "Media" -> 2
-                    else -> 3
-                }
-            }
+            listaMostrar.sortBy { valorPrioridad(it.prioridad) }
         } else if (ordenSeleccionado == "Prioridad baja a alta") {
-            listaMostrar.sortByDescending {
-                when (it.prioridad) {
-                    "Alta" -> 1
-                    "Media" -> 2
-                    else -> 3
-                }
-            }
+            listaMostrar.sortByDescending { valorPrioridad(it.prioridad) }
         }
 
         for (tarea in listaMostrar) {
@@ -216,98 +188,59 @@ class ListaActivity : AppCompatActivity() {
             val txtNombre = TextView(this)
             txtNombre.text = tarea.nombre
             txtNombre.textSize = 18f
-            txtNombre.setTextColor(android.graphics.Color.BLACK)
+            txtNombre.setTextColor(getColor(R.color.texto))
+            txtNombre.setTypeface(null, android.graphics.Typeface.BOLD)
 
             val txtDescripcion = TextView(this)
             txtDescripcion.text = tarea.descripcion
             txtDescripcion.textSize = 14f
+            txtDescripcion.setTextColor(getColor(R.color.texto_secundario))
             txtDescripcion.setPadding(0, 5, 0, 5)
 
             val txtPrioridad = TextView(this)
             txtPrioridad.text = "Prioridad: " + tarea.prioridad
             txtPrioridad.textSize = 14f
+            txtPrioridad.setTextColor(getColor(R.color.texto))
 
             val txtEstado = TextView(this)
             txtEstado.text = "Estado: " + tarea.estado
             txtEstado.textSize = 14f
+            txtEstado.setTextColor(getColor(R.color.texto))
             txtEstado.setPadding(0, 5, 0, 5)
 
-            // Cambiar estado
+            // Cambiar estado (PATCH /tasks/{id})
             val spinnerEstado = Spinner(this)
-
-            val estados = arrayOf(
-                "Pendiente",
-                "En progreso",
-                "Completada"
-            )
-
-            val adaptadorEstado = ArrayAdapter(
-                this,
-                android.R.layout.simple_spinner_item,
-                estados
-            )
-
-            adaptadorEstado.setDropDownViewResource(
-                android.R.layout.simple_spinner_dropdown_item
-            )
-
+            val estados = arrayOf("Pendiente", "En progreso", "Completada")
+            val adaptadorEstado = ArrayAdapter(this, android.R.layout.simple_spinner_item, estados)
+            adaptadorEstado.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             spinnerEstado.adapter = adaptadorEstado
 
             val posicionEstado = estados.indexOf(tarea.estado)
+            spinnerEstado.setSelection(if (posicionEstado >= 0) posicionEstado else 0)
 
-            spinnerEstado.setSelection(
-                if (posicionEstado >= 0) posicionEstado else 0
-            )
-
-            spinnerEstado.onItemSelectedListener =
-                object : AdapterView.OnItemSelectedListener {
-
-                    override fun onItemSelected(
-                        parent: AdapterView<*>?,
-                        view: View?,
-                        posicion: Int,
-                        id: Long
-                    ) {
-                        if (tarea.estado != estados[posicion]) {
-                            tarea.estado = estados[posicion]
-                            Datos.guardarTareas(this@ListaActivity, tareas)
-                            txtEstado.text = "Estado: " + tarea.estado
-                            actualizarCantidad()
-                        }
-                    }
-
-                    override fun onNothingSelected(parent: AdapterView<*>?) {
+            spinnerEstado.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, posicion: Int, id: Long) {
+                    val nuevo = estados[posicion]
+                    if (tarea.estado != nuevo) {
+                        cambiarEstado(tarea, nuevo, txtEstado)
                     }
                 }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
 
-            // Botón editar
             val btnEditar = Button(this)
             btnEditar.text = "Editar"
-
             btnEditar.setOnClickListener {
-
-                val posicion = tareas.indexOf(tarea)
-
                 val intent = Intent(this, AgregarActivity::class.java)
-                intent.putExtra("posicion", posicion)
+                intent.putExtra("tareaId", tarea.id)
                 startActivity(intent)
             }
 
-            // Botón eliminar
+            // DELETE /tasks/{id}
             val btnEliminar = Button(this)
             btnEliminar.text = "Eliminar"
-
             btnEliminar.setOnClickListener {
-
-                tareas.remove(tarea)
-                Datos.guardarTareas(this, tareas)
-                mostrarTareas()
-
-                Toast.makeText(
-                    this,
-                    "Tarea eliminada",
-                    Toast.LENGTH_SHORT
-                ).show()
+                eliminarTarea(tarea)
             }
 
             tarjeta.addView(txtNombre)
@@ -322,7 +255,6 @@ class ListaActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-
             parametros.setMargins(0, 0, 0, 15)
             tarjeta.layoutParams = parametros
 
@@ -332,18 +264,61 @@ class ListaActivity : AppCompatActivity() {
         actualizarCantidad()
     }
 
-    fun actualizarCantidad() {
+    private fun cambiarEstado(tarea: Tarea, nuevo: String, txtEstado: TextView) {
+        lifecycleScope.launch {
+            try {
+                val completada = nuevo == "Completada"
+                val resp = RetrofitClient.api.actualizarTarea(tarea.id, TareaPatch(completed = completada))
+                Log.d("LISTA", "PATCH tarea -> ${resp.code()}")
 
-        val txtCantidad = findViewById<TextView>(R.id.txtCantidad)
-
-        var pendientes = 0
-
-        for (tarea in tareas) {
-            if (tarea.estado == "Pendiente") {
-                pendientes++
+                if (resp.isSuccessful) {
+                    LocalExtras.setEnProgreso(this@ListaActivity, tarea.id, nuevo == "En progreso")
+                    tarea.estado = nuevo
+                    txtEstado.text = "Estado: $nuevo"
+                    actualizarCantidad()
+                } else {
+                    toast("No se pudo actualizar (${resp.code()})")
+                    mostrarTareas()
+                }
+            } catch (e: IOException) {
+                toast("No se pudo conectar con el servidor")
+                mostrarTareas()
             }
         }
+    }
 
+    private fun eliminarTarea(tarea: Tarea) {
+        lifecycleScope.launch {
+            try {
+                val resp = RetrofitClient.api.eliminarTarea(tarea.id)
+                Log.d("LISTA", "DELETE tarea -> ${resp.code()}")
+
+                if (resp.code() == 204 || resp.code() == 404) {
+                    LocalExtras.borrar(this@ListaActivity, tarea.id)
+                    tareas.remove(tarea)
+                    mostrarTareas()
+                    toast("Tarea eliminada")
+                } else {
+                    toast("No se pudo eliminar (${resp.code()})")
+                }
+            } catch (e: IOException) {
+                toast("No se pudo conectar con el servidor")
+            }
+        }
+    }
+
+    private fun valorPrioridad(p: String) = when (p) {
+        "Alta" -> 1
+        "Media" -> 2
+        else -> 3
+    }
+
+    private fun actualizarCantidad() {
+        val txtCantidad = findViewById<TextView>(R.id.txtCantidad)
+        val pendientes = tareas.count { it.estado == "Pendiente" }
         txtCantidad.text = "Tareas pendientes: $pendientes"
     }
+
+    private fun toast(msg: String) =
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 }
