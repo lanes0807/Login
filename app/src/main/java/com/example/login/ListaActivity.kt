@@ -1,5 +1,9 @@
 package com.example.login
 
+import com.example.login.data.AppDatabase
+import com.example.login.data.TareaEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
@@ -113,49 +117,59 @@ class ListaActivity : AppCompatActivity() {
         if (primeraVez) primeraVez = false else cargarTareas()
     }
 
-    // GET /users/{id}/tasks
+    // GET /users/{id}/tasks  -> guarda en Room; si falla la red, usa Room
     private fun cargarTareas() {
         lifecycleScope.launch {
-            try {
-                val idUsuario = SessionManager(this@ListaActivity).userId.first()
-                if (idUsuario == null) {
-                    Toast.makeText(this@ListaActivity, "No se encontró la sesión", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
+            val idUsuario = SessionManager(this@ListaActivity).userId.first()
+            if (idUsuario == null) {
+                toast("No se encontró la sesión")
+                return@launch
+            }
+            val dao = AppDatabase.getInstance(this@ListaActivity).tareaDao()
 
+            try {
                 val resp = RetrofitClient.api.obtenerTareasDeUsuario(idUsuario)
                 Log.d("LISTA", "GET tareas -> ${resp.code()}")
 
-                when {
-                    resp.isSuccessful -> {
-                        tareas.clear()
-                        resp.body().orEmpty().forEach { dto ->
-                            val id = dto.id ?: return@forEach
-                            val estado = when {
-                                dto.completed -> "Completada"
-                                LocalExtras.enProgreso(this@ListaActivity, id) -> "En progreso"
-                                else -> "Pendiente"
-                            }
-                            tareas.add(
-                                Tarea(
-                                    id = id,
-                                    nombre = dto.title,
-                                    descripcion = dto.description ?: "",
-                                    prioridad = LocalExtras.prioridad(this@ListaActivity, id),
-                                    estado = estado
-                                )
-                            )
+                if (resp.isSuccessful) {
+                    val entidades = resp.body().orEmpty().mapNotNull { dto ->
+                        val id = dto.id ?: return@mapNotNull null
+                        val estado = when {
+                            dto.completed -> "Completada"
+                            LocalExtras.enProgreso(this@ListaActivity, id) -> "En progreso"
+                            else -> "Pendiente"
                         }
-                        mostrarTareas()
+                        TareaEntity(
+                            id = id,
+                            nombre = dto.title,
+                            descripcion = dto.description ?: "",
+                            prioridad = LocalExtras.prioridad(this@ListaActivity, id),
+                            estado = estado,
+                            idUsuario = idUsuario
+                        )
                     }
-                    resp.code() == 404 -> toast("Usuario no encontrado en el servidor")
-                    else -> toast("Error del servidor (${resp.code()})")
+                    withContext(Dispatchers.IO) { dao.reemplazarTareas(idUsuario, entidades) }
+                    mostrarDesdeRoom(idUsuario)
+                } else {
+                    toast("Error del servidor (${resp.code()}). Mostrando datos guardados")
+                    mostrarDesdeRoom(idUsuario)
                 }
             } catch (e: IOException) {
                 Log.e("LISTA", "Sin conexión", e)
-                toast("No se pudo conectar con el servidor")
+                toast("Sin conexión. Mostrando datos guardados")
+                mostrarDesdeRoom(idUsuario)
             }
         }
+    }
+
+    private suspend fun mostrarDesdeRoom(idUsuario: String) {
+        val dao = AppDatabase.getInstance(this).tareaDao()
+        val locales = withContext(Dispatchers.IO) { dao.obtenerTareas(idUsuario) }
+        tareas.clear()
+        locales.forEach {
+            tareas.add(Tarea(it.id, it.nombre, it.descripcion, it.prioridad, it.estado))
+        }
+        mostrarTareas()
     }
 
     private fun mostrarTareas() {
@@ -274,6 +288,9 @@ class ListaActivity : AppCompatActivity() {
                 if (resp.isSuccessful) {
                     LocalExtras.setEnProgreso(this@ListaActivity, tarea.id, nuevo == "En progreso")
                     tarea.estado = nuevo
+                    withContext(Dispatchers.IO) {
+                        AppDatabase.getInstance(this@ListaActivity).tareaDao().actualizarEstado(tarea.id, nuevo)
+                    }
                     txtEstado.text = "Estado: $nuevo"
                     actualizarCantidad()
                 } else {
@@ -296,6 +313,9 @@ class ListaActivity : AppCompatActivity() {
                 if (resp.code() == 204 || resp.code() == 404) {
                     LocalExtras.borrar(this@ListaActivity, tarea.id)
                     tareas.remove(tarea)
+                    withContext(Dispatchers.IO) {
+                        AppDatabase.getInstance(this@ListaActivity).tareaDao().eliminarTarea(tarea.id)
+                    }
                     mostrarTareas()
                     toast("Tarea eliminada")
                 } else {
